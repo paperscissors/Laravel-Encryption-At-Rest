@@ -5,7 +5,7 @@
 [![Total Downloads](https://img.shields.io/packagist/dt/paperscissorsandglue/laravel-encryption-at-rest.svg?style=flat-square)](https://packagist.org/packages/paperscissorsandglue/laravel-encryption-at-rest)
 [![License](https://img.shields.io/packagist/l/paperscissorsandglue/laravel-encryption-at-rest.svg?style=flat-square)](https://packagist.org/packages/paperscissorsandglue/laravel-encryption-at-rest)
 
-A Laravel package for encrypting sensitive data at rest and automatically decrypting it when in use. Useful for regulatory compliance requirements like GDPR, HIPAA, and other data protection standards. Compatible with Laravel 10, 11, and 12.
+A Laravel package for encrypting sensitive data at rest and automatically decrypting it when in use. Useful for regulatory compliance requirements like GDPR, HIPAA, and other data protection standards. Compatible with Laravel 10, 11, 12, and 13.
 
 ## Features
 
@@ -19,8 +19,8 @@ A Laravel package for encrypting sensitive data at rest and automatically decryp
 
 ## Requirements
 
-- PHP 8.1 or higher
-- Laravel 10.x, 11.x, or 12.x
+- PHP 8.1 or higher (PHP 8.3+ required for Laravel 13)
+- Laravel 10.x, 11.x, 12.x, or 13.x
 
 ## Installation
 
