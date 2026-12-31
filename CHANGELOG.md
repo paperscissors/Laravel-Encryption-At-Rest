@@ -35,6 +35,7 @@ All notable changes to `laravel-encryption-at-rest` will be documented in this f
 - `EncryptableJson` accepts Collections and other objects, and encrypts `"0"`, `0`, `false` and `[]`. Before, objects were stored as `[]` and those fields stayed plain.
 - `encryption:encrypt-emails` encrypts the emails. Before, it only filled `email_index` and left the emails in plain text. **If you relied on this command, run it again.** Its dry run no longer prints addresses.
 - Backups no longer show the database password on the command line, and use the model's own connection.
+- Only the owner can read backups. The file has mode `0600` before the dump is written to it, and a new `storage/app/backups` folder has mode `0700`. The mode of an existing folder is not changed, and neither are older backup files. If a backup fails, its incomplete file is deleted.
 - If another record already has the `email_index` of an address, `encryption:encrypt-model` and `encryption:encrypt-emails` still encrypt the record and leave its `email_index` as it was. They report its ID and the reason, finish the run and exit with code 1. Until you resolve the duplicate and run the command again, `findByEmail()` doesn't find that record.
 - Text that only looks encrypted is encrypted like any other text.
 - `email_index` is always built from the decrypted address.

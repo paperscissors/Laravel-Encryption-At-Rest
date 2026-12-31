@@ -11,6 +11,7 @@ use Paperscissorsandglue\EncryptionAtRest\Exceptions\EncryptedValueTooLongExcept
 use Paperscissorsandglue\EncryptionAtRest\HasEncryptedEmail;
 use Paperscissorsandglue\EncryptionAtRest\Support\JsonFields;
 use PDOException;
+use RuntimeException;
 use Symfony\Component\Process\Process;
 use Throwable;
 use UnexpectedValueException;
@@ -450,11 +451,15 @@ abstract class ModelDataCommand extends Command
             return $this->confirm('Continue without backup?', false);
         }
 
-        if (! is_dir($directory)) {
-            mkdir($directory, 0755, true);
-        }
-
         $this->info("Creating a backup with {$backup[0][0]}...");
+
+        try {
+            $this->createPrivateFile($file);
+        } catch (Throwable $e) {
+            $this->error("Database backup failed. Could not create {$file}");
+
+            return $this->confirm('Proceed without backup?', false);
+        }
 
         try {
             $process = new Process($backup[0], null, $backup[1], null, null);
@@ -470,9 +475,41 @@ abstract class ModelDataCommand extends Command
             return true;
         }
 
+        // It is empty or incomplete, and may hold personal data.
+        @unlink($file);
         $this->error("Database backup failed. {$error}");
 
         return $this->confirm('Proceed without backup?', false);
+    }
+
+    /**
+     * Create the empty file that the dump is written to, so that only the owner
+     * can read it from the start. The dump tools keep the mode of an existing
+     * file. The mode of an existing folder is not changed.
+     */
+    private function createPrivateFile(string $file): void
+    {
+        $directory = dirname($file);
+
+        if (! is_dir($directory)) {
+            // The folders above it are not only for backups.
+            is_dir(dirname($directory)) || mkdir(dirname($directory), 0755, true);
+            mkdir($directory, 0700);
+        }
+
+        // With the umask the file never exists with a wider mode, and "x"
+        // refuses a file or link that is already there.
+        $umask = umask(0077);
+
+        try {
+            $handle = fopen($file, 'x');
+        } finally {
+            umask($umask);
+        }
+
+        if (! $handle || ! fclose($handle) || ! chmod($file, 0600)) {
+            throw new RuntimeException('Could not create the backup file.');
+        }
     }
 
     /**

@@ -2,6 +2,7 @@
 
 namespace Paperscissorsandglue\EncryptionAtRest\Tests\Unit;
 
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -390,5 +391,95 @@ class ModelDataCommandsTest extends TestCase
         $this->assertStoredEncrypted('Person 2 é', $duplicate, 'name');
         $this->assertNull($this->raw($duplicate, 'email_index'));
         $this->assertRowEncrypted($last, 3);
+    }
+
+    /**
+     * Run encrypt-model with a PHP script in place of the dump tool. The script
+     * gets the backup file as its argument.
+     */
+    private function backupWith(string $script): array
+    {
+        $command = new class($script) extends EncryptModelData
+        {
+            public function __construct(private string $script)
+            {
+                parent::__construct();
+            }
+
+            protected function backupCommand(array $config, string $file): ?array
+            {
+                return [[PHP_BINARY, '-r', $this->script, $file], []];
+            }
+        };
+        $command->setLaravel($this->app);
+
+        $tester = new CommandTester($command);
+        $tester->setInputs(['yes', 'no']);
+        $umask = umask(0);
+
+        try {
+            $code = $tester->execute(['model' => self::MODEL]);
+        } finally {
+            umask($umask);
+        }
+
+        return [$code, $tester->getDisplay()];
+    }
+
+    private function useTemporaryStorage(): string
+    {
+        $path = sys_get_temp_dir().'/encryption-at-rest-'.bin2hex(random_bytes(6));
+        mkdir($path);
+        $this->app->useStoragePath($path);
+        $this->beforeApplicationDestroyed(fn () => (new Filesystem)->deleteDirectory($path));
+
+        return $path;
+    }
+
+    private static function mode(string $path): string
+    {
+        clearstatcache();
+
+        return decoct(fileperms($path) & 0777);
+    }
+
+    public function testOnlyTheOwnerCanReadBackups()
+    {
+        $storage = $this->useTemporaryStorage();
+
+        // The "dump" holds the mode the file had before anything was written.
+        [$code, $output] = $this->backupWith('file_put_contents($argv[1], decoct(fileperms($argv[1]) & 0777));');
+
+        $this->assertSame(0, $code, $output);
+        $files = glob("$storage/app/backups/*.sql");
+        $this->assertCount(1, $files);
+        $this->assertSame('600', file_get_contents($files[0]));
+        $this->assertSame('600', self::mode($files[0]));
+        $this->assertSame('700', self::mode("$storage/app/backups"));
+        $this->assertSame('755', self::mode("$storage/app"));
+    }
+
+    public function testTheModeOfAnExistingBackupFolderIsKept()
+    {
+        $storage = $this->useTemporaryStorage();
+        mkdir("$storage/app/backups", 0777, true);
+        chmod("$storage/app/backups", 0750);
+
+        $this->backupWith('file_put_contents($argv[1], "dump");');
+
+        $this->assertSame('750', self::mode("$storage/app/backups"));
+        $this->assertSame('600', self::mode(glob("$storage/app/backups/*.sql")[0]));
+    }
+
+    public function testAFailedBackupLeavesNoFileAndStopsTheRun()
+    {
+        $storage = $this->useTemporaryStorage();
+        $id = $this->row(1);
+
+        [$code] = $this->backupWith('file_put_contents($argv[1], "part of a dump"); exit(1);');
+
+        $this->assertSame(1, $code);
+        $this->assertSame([], glob("$storage/app/backups/*"));
+        $this->assertSame('Person 1 é', $this->raw($id, 'name'));
     }
 }
