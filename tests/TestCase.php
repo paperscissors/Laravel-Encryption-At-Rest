@@ -60,7 +60,7 @@ abstract class TestCase extends Testbench
             $table->string('phone')->nullable();
             $table->text('bio')->nullable();
             $table->string('city')->nullable();
-            $table->string('email')->nullable();
+            $table->text('email')->nullable();
             $table->string('email_index')->nullable()->unique();
             $table->json('settings')->nullable();
             $table->timestamps();
