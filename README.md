@@ -115,7 +115,9 @@ protected $encryptableLimits = [
 ];
 ```
 
-With `HasEncryptedEmail`, the `email` column has no limit unless you set one here. In the standard format, an address of 24 characters or more usually takes over 255 characters, so use a `text` column or turn on `ENCRYPTION_AT_REST_COMPACT_EMAIL`.
+A `text` column is also the best choice for `email` with `HasEncryptedEmail`. In a string column of 255 characters, the standard format only fits addresses of up to about 23 characters. On Postgres, longer addresses switch to the compact format, which fits up to 95 bytes. On other databases, use a `text` column or turn on `ENCRYPTION_AT_REST_COMPACT_EMAIL`.
+
+`ENCRYPTION_AT_REST_COMPACT_EMAIL=true` and `ENCRYPTION_AT_REST_COMPACT_FIELD=true` use the compact format for all emails, and for all text in `$encryptable`. It uses AES-128 instead of AES-256 and a shorter integrity check. Both formats can always be read, so you can change these options at any time.
 
 ### What Is Not Encrypted or Decrypted
 
@@ -175,7 +177,7 @@ class UserProfile extends Model
 }
 ```
 
-With this setup, only the specified fields within your JSON structure will be encrypted while the rest of the JSON remains searchable.
+With this setup, only the specified fields within your JSON structure will be encrypted while the rest of the JSON remains searchable. Fields that are null, an empty string or an empty object are stored as they are. Setting the attribute to a string that isn't valid JSON throws an `InvalidArgumentException`.
 
 ## Seamless Encryption/Decryption
 
@@ -280,18 +282,22 @@ Or if you prefer, create a migration:
 <?php
 
 use Illuminate\Database\Migrations\Migration;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Artisan;
 use App\Models\User;
 
 return new class extends Migration
 {
     public function up(): void
     {
-        // Rehash all existing user emails
-        User::all()->each(function ($user) {
-            $user->handleEmailEncryption();
-            $user->save();
-        });
+        $exitCode = Artisan::call('encryption:encrypt-model', [
+            'model' => User::class,
+            '--backup' => 'false', // Make your own backup first
+            '--no-interaction' => true,
+        ]);
+
+        if ($exitCode !== 0) {
+            throw new RuntimeException('Some users could not be encrypted.');
+        }
     }
 };
 ```
@@ -383,6 +389,7 @@ The command looks at the raw stored values and only changes what needs it:
 - You can stop it and run it again at any time.
 - `updated_at` is not changed and no model events are fired.
 - Soft-deleted records, and others hidden by a global scope, are included.
+- Backups are made with `mysqldump` or `pg_dump`, in `storage/app/backups`. They hold the data as it was, in plain text, so delete them when you no longer need them.
 - Unreadable values are left as they are. If any record fails, or would fail in a dry run, the exit code is 1. Values are never printed.
 
 `encryption:decrypt-model` works the same way in reverse.
@@ -395,9 +402,7 @@ For models using the `HasEncryptedEmail` trait, you can use a dedicated command 
 php artisan encryption:encrypt-emails "App\Models\User"
 ```
 
-Options:
-- `--chunk=100` - Process records in chunks
-- `--dry-run` - Test the process without making changes
+It works like `encryption:encrypt-model` and has the same options, but leaves the other fields alone.
 
 ### Decrypting Data
 
