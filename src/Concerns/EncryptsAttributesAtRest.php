@@ -2,9 +2,11 @@
 
 namespace Paperscissorsandglue\EncryptionAtRest\Concerns;
 
+use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Str;
 use Illuminate\Support\Stringable;
+use InvalidArgumentException;
 use Paperscissorsandglue\EncryptionAtRest\EncryptionService;
 use Paperscissorsandglue\EncryptionAtRest\Exceptions\DecryptionFailedException;
 use Paperscissorsandglue\EncryptionAtRest\Exceptions\EncryptedValueTooLongException;
@@ -236,13 +238,20 @@ trait EncryptsAttributesAtRest
             return $service->encrypt($value);
         }
 
-        // Emails follow the compact_email_encryption option. They only have a
-        // limit if the model sets one.
+        // Emails follow the compact_email_encryption option. If the model sets no
+        // limit, an address that does not fit in 255 characters either way is
+        // left to the database: it may well be a text column.
         if ($this->isEncryptedEmail($key)) {
             $encrypted = $service->encrypt($value);
 
-            if ($limit === null || strlen($encrypted) <= $limit) {
+            if (! $hasLimit || strlen($encrypted) <= ($limit ?? EncryptionService::DEFAULT_LIMIT)) {
                 return $encrypted;
+            }
+
+            if ($limit === null) {
+                $compact = $service->encrypt($value, true);
+
+                return strlen($compact) <= EncryptionService::DEFAULT_LIMIT ? $compact : $encrypted;
             }
         }
 
@@ -429,12 +438,13 @@ trait EncryptsAttributesAtRest
             return $result;
         }
 
-        $json = is_string($value) ? json_decode($value, true) : $value;
-        $json = is_array($json) ? $json : [];
+        $json = $this->jsonToArray($key, $value);
 
-        foreach ($this->getEncryptableJsonAttributes()[$key] as $field) {
-            if (! empty($json[$field])) {
-                $json[$field] = $this->encryptForColumn($key, $json[$field]);
+        if (is_array($json)) {
+            foreach ($this->getEncryptableJsonAttributes()[$key] as $field) {
+                if (isset($json[$field])) {
+                    $json[$field] = $this->encryptForColumn($key, $json[$field]);
+                }
             }
         }
 
@@ -442,9 +452,31 @@ trait EncryptsAttributesAtRest
             return parent::setAttribute($key, $json);
         }
 
-        $this->attributes[$key] = json_encode($json);
+        $this->attributes[$key] = $json === null ? null : json_encode($json);
 
         return $this;
+    }
+
+    /**
+     * @throws \InvalidArgumentException If the value is not valid JSON
+     */
+    private function jsonToArray($key, #[\SensitiveParameter] $value)
+    {
+        if (is_array($value) || $value === null || $value === '') {
+            return $value === '' ? null : $value;
+        }
+
+        if (! is_string($value)) {
+            $value = json_encode($value instanceof Arrayable ? $value->toArray() : $value);
+        }
+
+        $json = json_decode((string) $value, true);
+
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            throw new InvalidArgumentException("The value for [{$key}] on [".static::class.'] is not valid JSON. It was not set.');
+        }
+
+        return $json;
     }
 
     private function encryptedJsonIsEquivalent($key, $current, $original): bool

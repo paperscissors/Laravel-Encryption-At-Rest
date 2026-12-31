@@ -207,4 +207,24 @@ class SettingAttributesTest extends TestCase
         $this->expectException(EncryptedValueTooLongException::class);
         CustomLimitPerson::create(['bio' => array_fill(0, 200, 'item')]);
     }
+
+    public function testCompactFieldOptionAppliesToEncryptableAttributes()
+    {
+        $standard = EncryptablePerson::create(['name' => 'Ada'])->id;
+        $this->assertStringStartsWith('eyJpdiI6', $this->raw($standard, 'name'));
+
+        config(['encryption-at-rest.compact_field_encryption' => true]);
+        $this->reloadService();
+
+        $person = EncryptablePerson::create(['name' => 'Zoë', 'phone' => '0', 'bio' => ['a' => 1]]);
+        $this->assertStringStartsWith('c:', $this->raw($person->id, 'name'));
+        $this->assertStoredEncrypted('Zoë', $person->id, 'name');
+        $this->assertStoredEncrypted('0', $person->id, 'phone');
+        $this->assertStoredEncrypted(['a' => 1], $person->id, 'bio');
+
+        // Rows in the other format stay readable and don't become dirty.
+        $person = EncryptablePerson::find($standard);
+        $person->name = 'Ada';
+        $this->assertFalse($person->isDirty());
+    }
 }

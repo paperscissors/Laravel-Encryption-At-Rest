@@ -85,7 +85,8 @@ class EncryptionService
     
     /**
      * Encrypt a value for a column, switching to the shorter compact format if
-     * the standard one does not fit. A value is never cut to make it fit.
+     * the standard one does not fit, or if compact_field_encryption is on. A
+     * value is never cut to make it fit.
      *
      * Without a $limit, only strings are checked, against DEFAULT_LIMIT. Pass a
      * $limit to have it enforced for values of every type.
@@ -99,7 +100,9 @@ class EncryptionService
      */
     public function encryptForStorage(#[\SensitiveParameter] $value, $databaseHasLimits = false, $limit = null)
     {
-        $encrypted = $this->encrypter->encrypt($value);
+        $encrypted = $this->compactFieldEncryption && is_string($value)
+            ? $this->compactEncrypt($value)
+            : $this->encrypter->encrypt($value);
 
         if (! $databaseHasLimits || ($limit === null && ! is_string($value))) {
             return $encrypted;

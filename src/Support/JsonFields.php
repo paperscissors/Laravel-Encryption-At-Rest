@@ -10,8 +10,9 @@ namespace Paperscissorsandglue\EncryptionAtRest\Support;
 final class JsonFields
 {
     /**
-     * Run a callback on each listed field that has a value. If nothing changes,
-     * the original string is returned, so that its formatting is kept.
+     * Run a callback on each listed field that has a value. Null, empty strings
+     * and empty objects are skipped. If nothing changes, the original string is
+     * returned, so that its formatting is kept.
      *
      * @param  mixed  $json
      * @param  callable(mixed $value, string $field): mixed  $callback
@@ -31,11 +32,16 @@ final class JsonFields
         foreach ($fields as $field) {
             $value = is_object($data) ? ($data->{$field} ?? null) : ($data[$field] ?? null);
 
+            // An empty object would come back as an empty list.
+            if ($value === null || $value === '' || (is_object($value) && ! (array) $value)) {
+                continue;
+            }
+
             if (is_object($value) || is_array($value)) {
                 $value = json_decode(json_encode($value), true);
             }
 
-            if (empty($value) || ($new = $callback($value, $field)) === $value) {
+            if (($new = $callback($value, $field)) === $value) {
                 continue;
             }
 
