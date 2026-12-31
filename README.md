@@ -46,6 +46,29 @@ ENCRYPTION_AT_REST_KEY=your-secure-key-here
 
 If not set, the package will use your application key for encryption.
 
+### Changing the Key
+
+Set the new key, and list the old ones as previous keys, separated by commas:
+
+```
+ENCRYPTION_AT_REST_KEY=the-new-key
+ENCRYPTION_AT_REST_PREVIOUS_KEYS=the-old-key,an-even-older-key
+```
+
+Values are decrypted with the current key first, then with the previous ones. New values always use the current key. If the package uses your application key and this list is empty, Laravel's `app.previous_keys` is used. If you move from the application key to a separate key, add the old application key to `ENCRYPTION_AT_REST_PREVIOUS_KEYS`.
+
+To move existing rows to the current key, run `php artisan encryption:encrypt-model` for each model. Remove an old key only when a dry run reports no rows that are "Encrypted with a previous key".
+
+### Values That Can't Be Decrypted
+
+If a stored value is encrypted but no key decrypts it, a `DecryptionFailedException` with the model, key and attribute name is sent to your exception handler, and the raw value is returned. To throw the exception instead:
+
+```
+ENCRYPTION_AT_REST_THROW_ON_DECRYPTION_FAILURE=true
+```
+
+Plain text that was never encrypted is returned as it is, without a report, so a table can hold plain and encrypted rows during a migration.
+
 ## Basic Usage
 
 Add the `Encryptable` trait to your model and define which attributes should be encrypted:
@@ -75,7 +98,44 @@ class User extends Model
 }
 ```
 
-That's it! The specified attributes will be automatically encrypted when saved to the database and decrypted when retrieved.
+That's it! The specified attributes are encrypted however you set them (`create()`, `fill()`, `update()`, `forceFill()`, direct assignment or a relationship) and decrypted when you read them. Setting an attribute to the value it already has does not make the model dirty.
+
+### Column Length
+
+Encrypted text is much longer than the original, so `text` columns are the best choice. On Postgres, a value may be at most 255 characters long once encrypted. The package switches to a shorter format when needed, which leaves room for roughly 95 bytes of text. Longer values throw an `EncryptedValueTooLongException`; they are never cut.
+
+Set another limit for an attribute, or `null` for no limit, with `$encryptableLimits`. These limits apply on every database:
+
+```php
+protected $encryptable = ['name', 'notes', 'reference'];
+
+protected $encryptableLimits = [
+    'notes' => null,      // a text column
+    'reference' => 500,   // a string column of 500 characters
+];
+```
+
+With `HasEncryptedEmail`, the `email` column has no limit unless you set one here. In the standard format, an address of 24 characters or more usually takes over 255 characters, so use a `text` column or turn on `ENCRYPTION_AT_REST_COMPACT_EMAIL`.
+
+### What Is Not Encrypted or Decrypted
+
+Only values that go through a model are handled. These work with the raw stored value:
+
+- Query builder writes, such as `User::where(...)->update([...])`, `insert()` and `upsert()`
+- `where()` and `orderBy()` on an encrypted column, `pluck()` on a query, and `unique` or `exists` validation rules
+- `getOriginal()`, `getChanges()`, `getAttributes()` and `setRawAttributes()`
+
+Casts and accessors are not applied when an attribute in `$encryptable` is read. Mutators do run, before the value is encrypted.
+
+### Combining the Traits
+
+`Encryptable`, `EncryptableJson` and `HasEncryptedEmail` can be used on the same model, in any order:
+
+```php
+use Encryptable, EncryptableJson, HasEncryptedEmail;
+```
+
+`HasEncryptedEmail` takes care of `email`, so you don't need to list it in `$encryptable`.
 
 ## Encrypting JSON Fields
 
@@ -205,10 +265,13 @@ class User extends Authenticatable
 
 ```bash
 # Run in dry-run mode first to see what would be changed
-php artisan encryption:encrypt-emails "App\Models\User" --dry-run
+php artisan encryption:encrypt-model "App\Models\User" --dry-run
 
-# When ready, run the actual encryption (use --chunk=XX to set batch size)
-php artisan encryption:encrypt-emails "App\Models\User"
+# Try a few rows
+php artisan encryption:encrypt-model "App\Models\User" --limit=10
+
+# When ready, encrypt the rest
+php artisan encryption:encrypt-model "App\Models\User"
 ```
 
 Or if you prefer, create a migration:
@@ -309,9 +372,20 @@ php artisan encryption:encrypt-model "App\Models\User"
 
 Options:
 - `--chunk=100` - Process records in chunks (default: 100)
-- `--dry-run` - Test the process without making changes
+- `--limit=10` - Only process the first 10 records, to try a few rows
+- `--dry-run` - Report how many records are plain, already encrypted and unreadable, without making changes
 - `--backup=true` - Create a database backup before processing (default: true)
 - `--filter="id > 1000"` - Only process records matching SQL where clause
+
+The command looks at the raw stored values and only changes what needs it:
+
+- Plain values are encrypted, values that use a previous key move to the current key, and a missing or wrong `email_index` is repaired.
+- You can stop it and run it again at any time.
+- `updated_at` is not changed and no model events are fired.
+- Soft-deleted records, and others hidden by a global scope, are included.
+- Unreadable values are left as they are. If any record fails, or would fail in a dry run, the exit code is 1. Values are never printed.
+
+`encryption:decrypt-model` works the same way in reverse.
 
 ### Encrypting Emails Only
 
@@ -335,7 +409,8 @@ php artisan encryption:decrypt-model "App\Models\User"
 
 Options:
 - `--chunk=100` - Process records in chunks (default: 100)
-- `--dry-run` - Test the process without making changes
+- `--limit=10` - Only process the first 10 records, to try a few rows
+- `--dry-run` - Report how many records are plain, already encrypted and unreadable, without making changes
 - `--backup=true` - Create a database backup before processing (default: true)
 - `--filter="id > 1000"` - Only process records matching SQL where clause
 
