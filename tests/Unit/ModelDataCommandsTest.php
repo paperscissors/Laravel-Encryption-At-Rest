@@ -5,6 +5,7 @@ namespace Paperscissorsandglue\EncryptionAtRest\Tests\Unit;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Paperscissorsandglue\EncryptionAtRest\Console\EncryptModelData;
 use Paperscissorsandglue\EncryptionAtRest\Tests\Fixtures;
 use Paperscissorsandglue\EncryptionAtRest\Tests\TestCase;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -277,5 +278,50 @@ class ModelDataCommandsTest extends TestCase
             ->expectsConfirmation('Do you understand the security implications of decrypting data?', 'no')
             ->assertExitCode(0);
         $this->assertRowEncrypted($id, 1);
+    }
+
+    public function testEncryptEmailsEncryptsOnlyTheEmail()
+    {
+        $ids = [$this->row(1), $this->row(2)];
+
+        [$code, $output] = $this->command('encrypt-emails', ['--dry-run' => true]);
+        $this->assertSame(0, $code);
+        $this->assertStringContainsString('Plain: 2', $output);
+        $this->assertStringNotContainsString('@example', $output);
+        $this->assertSame('Person1@example.com', $this->raw($ids[0], 'email'));
+
+        [$code, $output] = $this->command('encrypt-emails', ['--chunk' => 1]);
+        $this->assertSame(0, $code, $output);
+        foreach ($ids as $i => $id) {
+            $this->assertStoredEncrypted('Person'.($i + 1).'@example.com', $id, 'email');
+            $this->assertSame(hash('sha256', 'person'.($i + 1).'@example.com'), $this->raw($id, 'email_index'));
+            $this->assertStringStartsWith(self::DATE, $this->raw($id, 'updated_at'));
+        }
+        $this->assertSame('Person 1 é', $this->raw($ids[0], 'name'));
+
+        $before = $this->table();
+        $this->assertSame(0, $this->command('encrypt-emails')[0]);
+        $this->assertSame($before, $this->table());
+
+        $this->assertSame(1, $this->command('encrypt-emails', [], Fixtures\EncryptablePerson::class)[0]);
+    }
+
+    public function testBackupsKeepThePasswordOutOfTheCommandLine()
+    {
+        $config = ['host' => 'db', 'port' => 1234, 'database' => 'my db', 'username' => "o'neil", 'password' => 'p$ss "word"'];
+        $method = new \ReflectionMethod(EncryptModelData::class, 'backupCommand');
+        $method->setAccessible(true);
+
+        foreach (['mysql' => ['mysqldump', 'MYSQL_PWD'], 'pgsql' => ['pg_dump', 'PGPASSWORD']] as $driver => [$binary, $variable]) {
+            [$command, $env] = $method->invoke(new EncryptModelData, $config + ['driver' => $driver], '/tmp/x.sql');
+
+            $this->assertSame($binary, $command[0]);
+            $this->assertStringNotContainsString('p$ss', implode(' ', $command));
+            $this->assertContains('my db', $command);
+            $this->assertContains("--user=o'neil", str_replace('--username=', '--user=', $command));
+            $this->assertSame([$variable => 'p$ss "word"'], $env);
+        }
+
+        $this->assertNull($method->invoke(new EncryptModelData, ['driver' => 'sqlite'], '/tmp/x.sql'));
     }
 }

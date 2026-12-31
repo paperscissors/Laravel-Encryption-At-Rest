@@ -10,11 +10,12 @@ use Paperscissorsandglue\EncryptionAtRest\EncryptableJson;
 use Paperscissorsandglue\EncryptionAtRest\Exceptions\EncryptedValueTooLongException;
 use Paperscissorsandglue\EncryptionAtRest\HasEncryptedEmail;
 use Paperscissorsandglue\EncryptionAtRest\Support\JsonFields;
+use Symfony\Component\Process\Process;
 use Throwable;
 use UnexpectedValueException;
 
 /**
- * Shared by encryption:encrypt-model and encryption:decrypt-model.
+ * Shared by encryption:encrypt-model, encrypt-emails and decrypt-model.
  *
  * Rows are read and written through the query builder. What counts is the
  * stored value, not what the model makes of it, and no model events are fired
@@ -48,6 +49,9 @@ abstract class ModelDataCommand extends Command
     protected array $jsonAttributes = [];
 
     protected bool $hasEmail = false;
+
+    /** Leave every field except the email alone. */
+    protected bool $emailOnly = false;
 
     /**
      * "Encryption" or "Decryption"
@@ -101,7 +105,7 @@ abstract class ModelDataCommand extends Command
 
         if (! $dryRun && $this->option('backup') === 'true') {
             if ($this->confirm('This will create a database backup before processing. Continue?', true)) {
-                if (! $this->backup()) {
+                if (! $this->backup($model)) {
                     $this->info('Stopped: there is no backup. Nothing was changed.');
 
                     return 1;
@@ -298,7 +302,7 @@ abstract class ModelDataCommand extends Command
         )));
     }
 
-    private function resolveModel(string $class): ?Model
+    protected function resolveModel(string $class): ?Model
     {
         if (! class_exists($class)) {
             $this->error("Model class {$class} not found.");
@@ -331,6 +335,10 @@ abstract class ModelDataCommand extends Command
             ? array_diff($model->getEncryptableAttributes(), $this->hasEmail ? ['email'] : [])
             : [];
         $this->jsonAttributes = isset($traits[EncryptableJson::class]) ? $model->getEncryptableJsonAttributes() : [];
+
+        if ($this->emailOnly) {
+            $this->attributes = $this->jsonAttributes = [];
+        }
 
         if ($this->hasEmail && array_diff(['email', 'email_index'], $columns)) {
             $this->error("The {$model->getTable()} table needs an email and an email_index column. Run the migration first.");
@@ -383,42 +391,74 @@ abstract class ModelDataCommand extends Command
     /**
      * Create a database backup. Returns false if the run has to stop.
      */
-    protected function backup(): bool
+    private function backup(Model $model): bool
     {
-        $connection = config('database.default');
-        $driver = config("database.connections.{$connection}.driver");
+        $config = $model->getConnection()->getConfig();
+        $directory = storage_path('app/backups');
+        $file = $directory.'/'.basename($config['database']).'-'.date('Y-m-d-H-i-s').'.sql';
 
-        if ($driver !== 'mysql') {
-            $this->warn("Automatic backup not supported for {$driver} database. Please backup your database manually before proceeding.");
+        if (! $backup = $this->backupCommand($config, $file)) {
+            $this->warn("Automatic backup not supported for {$config['driver']} database. Please backup your database manually before proceeding.");
 
             return $this->confirm('Continue without backup?', false);
         }
 
-        $this->info('Creating MySQL backup...');
-
-        $db = config("database.connections.{$connection}.database");
-        $user = config("database.connections.{$connection}.username");
-        $password = config("database.connections.{$connection}.password");
-        $host = config("database.connections.{$connection}.host");
-
-        $backupPath = storage_path('app/backups');
-        if (! file_exists($backupPath)) {
-            mkdir($backupPath, 0755, true);
+        if (! is_dir($directory)) {
+            mkdir($directory, 0755, true);
         }
 
-        $filename = $backupPath.'/'.$db.'-'.date('Y-m-d-H-i-s').'.sql';
+        $this->info("Creating a backup with {$backup[0][0]}...");
 
-        $command = "mysqldump --user={$user} --password={$password} --host={$host} {$db} > {$filename}";
-        exec($command, $output, $returnVar);
+        try {
+            $process = new Process($backup[0], null, $backup[1], null, null);
+            $process->run();
+            $error = $process->isSuccessful() ? null : trim($process->getErrorOutput());
+        } catch (Throwable $e) {
+            $error = get_class($e);
+        }
 
-        if ($returnVar === 0) {
-            $this->info("Database backup created at {$filename}");
+        if ($error === null) {
+            $this->info("Database backup created at {$file}");
 
             return true;
         }
 
-        $this->error('Database backup failed. Continue with caution.');
+        $this->error("Database backup failed. {$error}");
 
         return $this->confirm('Proceed without backup?', false);
+    }
+
+    /**
+     * The command that makes a backup, and its environment. The password goes in
+     * the environment, because other users can see the arguments of a process.
+     * No shell is involved, so nothing has to be escaped.
+     *
+     * @return array{0: array<int, string>, 1: array<string, string>}|null
+     */
+    protected function backupCommand(array $config, string $file): ?array
+    {
+        $tools = [
+            'mysql' => ['mysqldump', '--user=', '--result-file=', 'MYSQL_PWD'],
+            'pgsql' => ['pg_dump', '--username=', '--file=', 'PGPASSWORD'],
+        ];
+
+        if (! isset($tools[$config['driver']])) {
+            return null;
+        }
+
+        [$binary, $userOption, $fileOption, $passwordVariable] = $tools[$config['driver']];
+
+        $command = [$binary, $fileOption.$file];
+        $host = is_array($config['host'] ?? null) ? reset($config['host']) : ($config['host'] ?? null);
+
+        foreach ([$userOption => $config['username'] ?? null, '--host=' => $host, '--port=' => $config['port'] ?? null] as $option => $value) {
+            if ($value !== null && $value !== '') {
+                $command[] = $option.$value;
+            }
+        }
+
+        $command[] = $config['database'];
+
+        return [$command, [$passwordVariable => (string) ($config['password'] ?? '')]];
     }
 }
