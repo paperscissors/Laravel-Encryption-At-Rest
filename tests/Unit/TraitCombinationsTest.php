@@ -55,6 +55,9 @@ class TraitCombinationsTest extends TestCase
                 $this->assertStoredEncrypted($email, $id, 'email');
                 $this->assertSame(hash('sha256', strtolower($email)), $this->raw($id, 'email_index'));
                 $this->assertSame($id, $class::findByEmail(strtoupper($email))->id);
+            } elseif (isset($traits[Encryptable::class]) && $class !== self::NS.'\\EncryptablePerson') {
+                // Without HasEncryptedEmail, "email" in $encryptable is a normal field.
+                $this->assertStoredEncrypted($email, $id, 'email');
             } else {
                 $this->assertSame($email, $this->raw($id, 'email'));
             }

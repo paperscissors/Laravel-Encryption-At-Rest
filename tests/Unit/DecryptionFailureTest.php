@@ -42,7 +42,7 @@ class DecryptionFailureTest extends TestCase
         $cases = [
             [EncryptablePerson::class, 'name', $value, 'name'],
             [EmailPerson::class, 'email', $value, 'email'],
-            [JsonPerson::class, 'settings', json_encode(['api_key' => $value]), 'settings.api_key'],
+            [JsonPerson::class, 'settings', json_encode(['api_key' => $value], JSON_UNESCAPED_SLASHES), 'settings.api_key'],
         ];
 
         foreach ($cases as [$class, $column, $raw, $attribute]) {
@@ -51,7 +51,7 @@ class DecryptionFailureTest extends TestCase
             $person = $class::find($id);
 
             $this->assertSame([], $this->reported);
-            $this->assertEquals(json_decode($raw) ?? $raw, json_decode($person->$column) ?? $person->$column);
+            $this->assertSame($raw, str_replace('\/', '/', $person->$column));
             $this->assertCount(1, $this->reported);
 
             $e = $this->reported[0];
