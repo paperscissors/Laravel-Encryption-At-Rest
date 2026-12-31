@@ -5,15 +5,29 @@ namespace Paperscissorsandglue\EncryptionAtRest;
 use Illuminate\Contracts\Encryption\Encrypter;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Str;
+use Paperscissorsandglue\EncryptionAtRest\Exceptions\EncryptedValueTooLongException;
+use Throwable;
 
 class EncryptionService
 {
+    /**
+     * The longest ciphertext that fits in a default string column.
+     */
+    public const DEFAULT_LIMIT = 255;
+
     /**
      * The encrypter instance.
      *
      * @var \Illuminate\Contracts\Encryption\Encrypter
      */
     protected $encrypter;
+
+    /**
+     * Encrypters for the previous keys. Never used for encrypting.
+     *
+     * @var array<int, \Illuminate\Encryption\Encrypter>
+     */
+    protected $previousEncrypters;
 
     /**
      * Flag for compact email encryption.
@@ -38,6 +52,7 @@ class EncryptionService
     public function __construct(Encrypter $encrypter)
     {
         $this->encrypter = $encrypter;
+        $this->previousEncrypters = EncryptionAtRestEncrypter::previousEncrypters();
         $this->compactEmailEncryption = Config::get('encryption-at-rest.compact_email_encryption', false);
         $this->compactFieldEncryption = Config::get('encryption-at-rest.compact_field_encryption', false);
     }
@@ -50,7 +65,7 @@ class EncryptionService
      * @param  bool  $isFieldEncryption  Whether this is for a field or email encryption
      * @return string
      */
-    public function encrypt($value, $forceCompact = null, $isFieldEncryption = false)
+    public function encrypt(#[\SensitiveParameter] $value, $forceCompact = null, $isFieldEncryption = false)
     {
         // Standard encryption result - to check size
         $standardEncrypted = $this->encrypter->encrypt($value);
@@ -69,96 +84,156 @@ class EncryptionService
     }
     
     /**
-     * Encrypt a value with length detection and fallback to compact encryption if needed
-     * 
+     * Encrypt a value for a column, switching to the shorter compact format if
+     * the standard one does not fit. A value is never cut to make it fit.
+     *
+     * Without a $limit, only strings are checked, against DEFAULT_LIMIT. Pass a
+     * $limit to have it enforced for values of every type.
+     *
      * @param  mixed  $value
      * @param  bool  $databaseHasLimits  Whether database has strict column limits
+     * @param  int|null  $limit  Longest ciphertext the column can hold
      * @return string
+     *
+     * @throws \Paperscissorsandglue\EncryptionAtRest\Exceptions\EncryptedValueTooLongException
      */
-    public function encryptForStorage($value, $databaseHasLimits = false)
+    public function encryptForStorage(#[\SensitiveParameter] $value, $databaseHasLimits = false, $limit = null)
     {
-        if (!is_string($value)) {
-            return $this->encrypter->encrypt($value);
+        $encrypted = $this->encrypter->encrypt($value);
+
+        if (! $databaseHasLimits || ($limit === null && ! is_string($value))) {
+            return $encrypted;
         }
-        
-        // Standard encryption first
-        $standardEncrypted = $this->encrypter->encrypt($value);
-        
-        // Check if encrypted value would exceed database limit
-        if ($databaseHasLimits && strlen($standardEncrypted) > 255) {
-            // Try compact encryption
-            $compactEncrypted = $this->compactEncrypt($value);
-            
-            if (strlen($compactEncrypted) <= 255) {
-                return $compactEncrypted;
-            }
-            
-            // If even compact encryption is too large, we'll need to truncate the value
-            // This is a last resort, and should be handled carefully
-            if (Str::contains($value, '@')) {
-                // Special handling for emails - keep domain intact
-                $parts = explode('@', $value);
-                if (count($parts) === 2) {
-                    $username = $parts[0];
-                    $domain = $parts[1];
-                    
-                    // Keep shortening username until it fits
-                    $maxTries = 10;
-                    $tries = 0;
-                    
-                    while ($tries < $maxTries) {
-                        $truncatedUsername = substr($username, 0, max(1, strlen($username) - $tries * 5));
-                        $truncatedValue = $truncatedUsername . '@' . $domain;
-                        $encryptedTruncated = $this->compactEncrypt($truncatedValue);
-                        
-                        if (strlen($encryptedTruncated) <= 255) {
-                            return $encryptedTruncated;
-                        }
-                        
-                        $tries++;
-                    }
-                }
-            } else {
-                // For non-email values, just truncate directly
-                $maxTries = 10;
-                $tries = 0;
-                
-                while ($tries < $maxTries) {
-                    $truncatedValue = substr($value, 0, max(1, strlen($value) - $tries * 10));
-                    $encryptedTruncated = $this->compactEncrypt($truncatedValue);
-                    
-                    if (strlen($encryptedTruncated) <= 255) {
-                        return $encryptedTruncated;
-                    }
-                    
-                    $tries++;
-                }
-            }
-            
-            // If we get here, we couldn't make it fit within 255 chars
-            // Return as much as we can fit, which might be just a few characters
-            return $this->compactEncrypt(substr($value, 0, 20) . '...');
+
+        $limit ??= self::DEFAULT_LIMIT;
+
+        // The compact format holds plain strings only.
+        if (strlen($encrypted) > $limit && is_string($value)) {
+            $encrypted = $this->compactEncrypt($value);
         }
-        
-        return $standardEncrypted;
+
+        if (strlen($encrypted) > $limit) {
+            throw new EncryptedValueTooLongException($limit, strlen($encrypted));
+        }
+
+        return $encrypted;
     }
 
     /**
-     * Decrypt the given value.
+     * Decrypt the given value with the current key, or else a previous one.
      *
      * @param  string  $value
      * @return mixed
+     *
+     * @throws \Exception If no key can decrypt the value
      */
     public function decrypt($value)
     {
-        // Check if this looks like a compact encrypted email
-        if (is_string($value) && Str::startsWith($value, 'c:')) {
-            return $this->compactDecrypt($value);
-        }
-        
-        return $this->encrypter->decrypt($value);
+        return $this->decryptWithAnyKey($value)[0];
     }
-    
+
+    /**
+     * Decrypt a stored value, or return null if it isn't really encrypted.
+     *
+     * Older versions could encrypt a value more than once, so every layer is
+     * removed. "current" tells whether all of them used the current key.
+     *
+     * @param  mixed  $value
+     * @return array{value: mixed, current: bool}|null
+     */
+    public function open($value): ?array
+    {
+        $opened = null;
+
+        while ($this->looksEncrypted($value)) {
+            try {
+                [$value, $current] = $this->decryptWithAnyKey($value);
+            } catch (Throwable $e) {
+                break;
+            }
+
+            $opened = ['value' => $value, 'current' => $current && ($opened['current'] ?? true)];
+        }
+
+        return $opened;
+    }
+
+    /**
+     * Whether a value really decrypts with the current or a previous key.
+     *
+     * @param  mixed  $value
+     */
+    public function isEncrypted($value): bool
+    {
+        return $this->open($value) !== null;
+    }
+
+    /**
+     * Whether a value is encrypted with the current key.
+     *
+     * @param  mixed  $value
+     */
+    public function usesCurrentKey($value): bool
+    {
+        return $this->open($value)['current'] ?? false;
+    }
+
+    /**
+     * Whether a value has the shape of a ciphertext, including one that was
+     * damaged or cut short. This does not mean that it can be decrypted.
+     *
+     * @param  mixed  $value
+     */
+    public function looksEncrypted($value): bool
+    {
+        if (! is_string($value)) {
+            return false;
+        }
+
+        // Compact: "c:", then a base64 IV of 16 bytes and a dot
+        if (Str::startsWith($value, 'c:')) {
+            return preg_match('#^c:[A-Za-z0-9+/]{22}==\.#', $value) === 1;
+        }
+
+        // Standard: base64 of {"iv":"...
+        if (Str::startsWith($value, 'eyJpdiI6I')) {
+            return true;
+        }
+
+        $payload = strlen($value) < 100 ? null : json_decode((string) base64_decode($value, true), true);
+
+        return is_array($payload) && isset($payload['iv'], $payload['value'], $payload['mac']);
+    }
+
+    /**
+     * @return array{0: mixed, 1: bool} The decrypted value, and whether the current key was used
+     */
+    private function decryptWithAnyKey($value): array
+    {
+        try {
+            return [$this->decryptWith($this->encrypter, $value), true];
+        } catch (Throwable $currentKeyFailure) {
+            foreach ($this->previousEncrypters as $encrypter) {
+                try {
+                    return [$this->decryptWith($encrypter, $value), false];
+                } catch (Throwable $e) {
+                    // Try the next key
+                }
+            }
+
+            throw $currentKeyFailure;
+        }
+    }
+
+    private function decryptWith(Encrypter $encrypter, $value)
+    {
+        if (is_string($value) && Str::startsWith($value, 'c:')) {
+            return $this->compactDecrypt($value, $encrypter->getKey());
+        }
+
+        return $encrypter->decrypt($value);
+    }
+
     /**
      * Encrypt an email using a more compact representation.
      * This produces shorter output at a slight security tradeoff,
@@ -167,7 +242,7 @@ class EncryptionService
      * @param  string  $email
      * @return string
      */
-    protected function compactEncrypt($email)
+    protected function compactEncrypt(#[\SensitiveParameter] $email)
     {
         // Get the encryption key
         $key = $this->encrypter->getKey();
@@ -190,13 +265,14 @@ class EncryptionService
      * Decrypt a compact encrypted email.
      *
      * @param  string  $payload
+     * @param  string|null  $key  The current key if left out
      * @return string
      * @throws \Exception If the MAC is invalid
      */
-    protected function compactDecrypt($payload)
+    protected function compactDecrypt($payload, #[\SensitiveParameter] $key = null)
     {
         // Get the encryption key
-        $key = $this->encrypter->getKey();
+        $key ??= $this->encrypter->getKey();
         
         // Remove the prefix and split the parts
         $payload = substr($payload, 2); // Remove 'c:' prefix
