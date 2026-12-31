@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Event;
 use Paperscissorsandglue\EncryptionAtRest\Console\EncryptModelData;
 use Paperscissorsandglue\EncryptionAtRest\Tests\Fixtures;
 use Paperscissorsandglue\EncryptionAtRest\Tests\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Console\Tester\CommandTester;
 
 class ModelDataCommandsTest extends TestCase
@@ -201,7 +202,7 @@ class ModelDataCommandsTest extends TestCase
         $this->assertStringContainsString('255', $output);
         $this->assertStringNotContainsString('PERSON1', $output);
         $this->assertStringNotContainsString('nnnnn', $output);
-        $this->assertSame('Person 2 é', $this->raw($duplicate, 'name'));
+        $this->assertStoredEncrypted('Person 2 é', $duplicate, 'name');
         $this->assertSame(str_repeat('n', 200), $this->raw($tooLong, 'name'));
         $this->assertRowEncrypted($last, 4);
     }
@@ -323,5 +324,71 @@ class ModelDataCommandsTest extends TestCase
         }
 
         $this->assertNull($method->invoke(new EncryptModelData, ['driver' => 'sqlite'], '/tmp/x.sql'));
+    }
+
+    #[DataProvider('encryptCommands')]
+    public function testATakenEmailIndexDoesNotStopTheRowFromBeingEncrypted(string $command)
+    {
+        $stale = hash('sha256', 'stale');
+        $owner = $this->row(1);
+        $missing = $this->row(2, ['email' => 'PERSON1@example.com']);
+        $wrong = $this->row(3, ['email' => $this->service()->encrypt('person1@Example.com'), 'email_index' => $stale]);
+        $last = $this->row(4);
+
+        [$code, $output] = $this->command($command);
+
+        $this->assertSame(1, $code);
+        $this->assertStoredEncrypted('PERSON1@example.com', $missing, 'email');
+        $this->assertStoredEncrypted('person1@Example.com', $wrong, 'email');
+        $this->assertNull($this->raw($missing, 'email_index'));
+        $this->assertSame($stale, $this->raw($wrong, 'email_index'));
+        $this->assertSame(hash('sha256', 'person1@example.com'), $this->raw($owner, 'email_index'));
+        $this->assertSame(hash('sha256', 'person4@example.com'), $this->raw($last, 'email_index'));
+
+        if ($command === 'encrypt-model') {
+            foreach ([$missing => 2, $wrong => 3] as $id => $i) {
+                $this->assertStoredEncrypted("Person $i é", $id, 'name');
+                $this->assertStoredEncrypted('0', $id, 'phone');
+            }
+        }
+
+        foreach ([$missing, $wrong] as $id) {
+            $this->assertStringContainsString("ID $id: another record already has the email_index", $output);
+        }
+        $this->assertStringContainsString('2 records kept their old email_index', $output);
+        $this->assertStringNotContainsStringIgnoringCase('@example', $output);
+        $this->assertStringNotContainsString(hash('sha256', 'person1@example.com'), $output);
+
+        // Again: the same report, and nothing changes.
+        $before = $this->table();
+        [$code, $output] = $this->command($command);
+        $this->assertSame(1, $code);
+        $this->assertSame($before, $this->table());
+        $this->assertStringContainsString("ID $missing: another record", $output);
+        $this->assertStringContainsString(' 0 records updated.', $output);
+
+        // Once the duplicates are gone, the next run repairs the index.
+        DB::table('people')->whereIn('id', [$owner, $wrong])->delete();
+        [$code] = $this->command($command);
+        $this->assertSame(0, $code);
+        $this->assertSame(hash('sha256', 'person1@example.com'), $this->raw($missing, 'email_index'));
+    }
+
+    public static function encryptCommands(): array
+    {
+        return [['encrypt-model'], ['encrypt-emails']];
+    }
+
+    public function testATakenEmailIndexDoesNotAbortASurroundingTransaction()
+    {
+        $this->row(1);
+        $duplicate = $this->row(2, ['email' => 'PERSON1@example.com']);
+        $last = $this->row(3);
+
+        DB::transaction(fn () => $this->command('encrypt-model'));
+
+        $this->assertStoredEncrypted('Person 2 é', $duplicate, 'name');
+        $this->assertNull($this->raw($duplicate, 'email_index'));
+        $this->assertRowEncrypted($last, 3);
     }
 }

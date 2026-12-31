@@ -390,6 +390,7 @@ The command looks at the raw stored values and only changes what needs it:
 - `updated_at` is not changed and no model events are fired.
 - Soft-deleted records, and others hidden by a global scope, are included.
 - Backups are made with `mysqldump` or `pg_dump`, in `storage/app/backups`. They hold the data as it was, in plain text, so delete them when you no longer need them.
+- If another record already has the same `email_index`, the record is still encrypted, but its `email_index` stays as it was. The command reports the ID and exits with code 1. `findByEmail()` won't find that record until you resolve the duplicate and run the command again. A dry run doesn't detect these duplicates.
 - Unreadable values are left as they are. If any record fails, or would fail in a dry run, the exit code is 1. Values are never printed.
 
 `encryption:decrypt-model` works the same way in reverse.

@@ -35,6 +35,7 @@ All notable changes to `laravel-encryption-at-rest` will be documented in this f
 - `EncryptableJson` accepts Collections and other objects, and encrypts `"0"`, `0`, `false` and `[]`. Before, objects were stored as `[]` and those fields stayed plain.
 - `encryption:encrypt-emails` encrypts the emails. Before, it only filled `email_index` and left the emails in plain text. **If you relied on this command, run it again.** Its dry run no longer prints addresses.
 - Backups no longer show the database password on the command line, and use the model's own connection.
+- If another record already has the `email_index` of an address, `encryption:encrypt-model` and `encryption:encrypt-emails` still encrypt the record and leave its `email_index` as it was. They report its ID and the reason, finish the run and exit with code 1. Until you resolve the duplicate and run the command again, `findByEmail()` doesn't find that record.
 - Text that only looks encrypted is encrypted like any other text.
 - `email_index` is always built from the decrypted address.
 - Setting an attribute to its current value no longer makes the model dirty, unless the stored value is still plain or uses a previous key.
@@ -43,7 +44,7 @@ All notable changes to `laravel-encryption-at-rest` will be documented in this f
 - The length limit depends on the model's own connection, not the default one.
 - `encryption:encrypt-model` checks the raw stored values, handles all fields of a row, leaves `updated_at` alone, fires no model events, and can be stopped and repeated. It also includes soft-deleted rows.
 - `encryption:decrypt-model` works again. It failed on models with a protected `$encryptable`.
-- The commands exit with code 1 if a row failed or if there is no backup, and `--dry-run` reports counts without asking for confirmation.
+- The commands exit with code 1 if a row failed, if a row had to keep its old `email_index`, or if there is no backup, and `--dry-run` reports counts without asking for confirmation.
 
 ## 1.0.0 - 2025-03-30
 

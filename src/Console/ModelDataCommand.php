@@ -10,6 +10,7 @@ use Paperscissorsandglue\EncryptionAtRest\EncryptableJson;
 use Paperscissorsandglue\EncryptionAtRest\Exceptions\EncryptedValueTooLongException;
 use Paperscissorsandglue\EncryptionAtRest\HasEncryptedEmail;
 use Paperscissorsandglue\EncryptionAtRest\Support\JsonFields;
+use PDOException;
 use Symfony\Component\Process\Process;
 use Throwable;
 use UnexpectedValueException;
@@ -149,14 +150,14 @@ abstract class ModelDataCommand extends Command
         $this->info("Found {$total} records to process.");
 
         $rows = array_fill_keys(self::PRIORITY, 0);
-        $seen = $changed = $failed = 0;
+        $seen = $changed = $failed = $indexesKept = 0;
         $keyName = $model->getKeyName();
         $bar = $this->output->createProgressBar($total);
         $bar->start();
 
         $query->select($this->columns($model))->chunkById(
             $limit === null ? $chunk : min($chunk, $limit),
-            function ($records) use ($model, $keyName, $limit, $dryRun, $bar, &$rows, &$seen, &$changed, &$failed) {
+            function ($records) use ($model, $keyName, $limit, $dryRun, $bar, &$rows, &$seen, &$changed, &$failed, &$indexesKept) {
                 foreach ($records as $record) {
                     if ($limit !== null && $seen >= $limit) {
                         return false;
@@ -170,8 +171,13 @@ abstract class ModelDataCommand extends Command
 
                     try {
                         if ($this->changes($model, $record) !== []) {
-                            $dryRun || $this->updateRow($model, $record[$keyName]);
-                            $changed++;
+                            [$updated, $indexKept] = $dryRun ? [true, false] : $this->saveRow($model, $record[$keyName]);
+                            $changed += (int) $updated;
+
+                            if ($indexKept) {
+                                $indexesKept++;
+                                $this->rowError($record[$keyName], 'another record already has the email_index of this address. The email_index was left as it was, the other changes were saved.');
+                            }
                         }
 
                         if ($rowFailed) {
@@ -209,23 +215,64 @@ abstract class ModelDataCommand extends Command
             $this->error($dryRun ? "{$failed} records would fail." : "{$failed} records failed.");
         }
 
-        return $failed > 0 ? 1 : 0;
+        if ($indexesKept > 0) {
+            $this->error("{$indexesKept} records kept their old email_index, because another record already has the new one. Resolve the duplicates and run this command again.");
+        }
+
+        return $failed + $indexesKept > 0 ? 1 : 0;
+    }
+
+    /**
+     * Update a row. If another row already has its email_index, everything but
+     * the email_index is saved.
+     *
+     * The second attempt is a new transaction, because Postgres refuses every
+     * statement in a transaction after one has failed.
+     *
+     * @return array{0: bool, 1: bool} Whether the row was updated, and whether it had to keep its email_index
+     */
+    private function saveRow(Model $model, $id): array
+    {
+        try {
+            return [$this->updateRow($model, $id), false];
+        } catch (PDOException $e) {
+            if (! $this->isUniqueViolation($e)) {
+                throw $e;
+            }
+        }
+
+        // If another unique column was the problem, this fails again.
+        return [$this->updateRow($model, $id, ['email_index']), true];
+    }
+
+    /**
+     * Laravel's own exception for this doesn't exist in its first 10.x versions.
+     */
+    private function isUniqueViolation(PDOException $e): bool
+    {
+        $code = $e->errorInfo[1] ?? null;
+
+        return (string) $e->getCode() === '23505' // Postgres
+            || in_array($code, [1062, 2601, 2627], true) // MySQL, SQL Server
+            || ($code === 19 && str_contains($e->getMessage(), 'UNIQUE constraint failed')); // SQLite
     }
 
     /**
      * Read the row again with a lock, so that a change made by the running app
-     * in the meantime is not overwritten.
+     * in the meantime is not overwritten. Returns whether the row was updated.
      */
-    private function updateRow(Model $model, $id): void
+    private function updateRow(Model $model, $id, array $except = []): bool
     {
-        $model->getConnection()->transaction(function () use ($model, $id) {
+        return $model->getConnection()->transaction(function () use ($model, $id, $except) {
             $query = fn () => $model->newQueryWithoutScopes()->toBase()->where($model->getKeyName(), $id);
             $record = $query()->select($this->columns($model))->lockForUpdate()->first();
-            $changes = $record ? $this->changes($model, (array) $record) : [];
+            $changes = $record ? array_diff_key($this->changes($model, (array) $record), array_flip($except)) : [];
 
             if ($changes !== []) {
                 $query()->update($changes);
             }
+
+            return $changes !== [];
         });
     }
 
