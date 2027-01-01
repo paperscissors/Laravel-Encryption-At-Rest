@@ -2,7 +2,7 @@
 
 All notable changes to `laravel-encryption-at-rest` will be documented in this file.
 
-## 0.3.0 - Unreleased
+## 0.3.0 - 2027-01-01
 
 ### Read this before upgrading
 
