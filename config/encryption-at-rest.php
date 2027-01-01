@@ -14,6 +14,33 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Previous Encryption Keys
+    |--------------------------------------------------------------------------
+    |
+    | Keys that were used before the current one, separated by commas. They are
+    | only used for decrypting: new values always use the current key. If this
+    | is empty and the package uses the application key, "app.previous_keys"
+    | is used instead.
+    |
+    */
+    'previous_keys' => array_values(array_filter(
+        explode(',', (string) env('ENCRYPTION_AT_REST_PREVIOUS_KEYS', ''))
+    )),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Failed Decryption
+    |--------------------------------------------------------------------------
+    |
+    | What to do when a stored value is encrypted but can't be decrypted. By
+    | default the failure is reported to your exception handler and the raw
+    | value is returned. Set this to true to throw the exception instead.
+    |
+    */
+    'throw_on_decryption_failure' => env('ENCRYPTION_AT_REST_THROW_ON_DECRYPTION_FAILURE', false),
+
+    /*
+    |--------------------------------------------------------------------------
     | Cipher
     |--------------------------------------------------------------------------
     |

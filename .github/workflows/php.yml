@@ -55,6 +55,12 @@ jobs:
     - name: Validate composer.json and composer.lock
       run: composer validate --no-check-lock
 
+    # Laravel 10 and 11 no longer get security fixes, so Composer refuses to
+    # install them. They are only installed here to run the tests.
+    - name: Allow Laravel versions with security advisories
+      if: matrix.laravel == '^10.0' || matrix.laravel == '^11.0'
+      run: composer config audit.block-insecure false
+
     - name: Install dependencies
       run: |
         composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
